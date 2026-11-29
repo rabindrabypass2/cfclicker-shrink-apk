@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">CFClicker shrink</string>
+    <string name="service_label">CFClicker shrink</string>
+    <string name="service_description">Automatically taps Cloudflare Turnstile and Continue on ShrinkMe</string>
+</resources>
