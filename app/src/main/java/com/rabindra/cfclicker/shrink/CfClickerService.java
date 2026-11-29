@@ -418,10 +418,17 @@ public class CfClickerService extends AccessibilityService {
             cancelNonCfWatch();
             if (res.continueRect != null && continueTapAttempts < 3) {
                 if (successSeenAt == 0) successSeenAt = now;
-                if (lastContinueTapTime == 0 || now - lastContinueTapTime >= 2600L) {
-                    long waitMs = Math.max(180L, 420L - (now - successSeenAt));
-                    if (lastTapTime > 0 && now - lastTapTime < 400L) {
-                        waitMs = Math.max(waitMs, 420L - (now - lastTapTime));
+                if (!res.continueEnabled && (now - successSeenAt < 1800L)) {
+                    if (!"Verified — unlocking CONTINUE...".equals(stateLabel)) {
+                        stateLabel = "Verified — unlocking CONTINUE...";
+                        updateFloatingPill();
+                    }
+                    return;
+                }
+                if (lastContinueTapTime == 0 || now - lastContinueTapTime >= 5500L) {
+                    long waitMs = Math.max(220L, 620L - (now - successSeenAt));
+                    if (lastTapTime > 0 && now - lastTapTime < 550L) {
+                        waitMs = Math.max(waitMs, 580L - (now - lastTapTime));
                     }
                     scheduleContinueTap(res.continueRect, waitMs);
                 }
@@ -658,6 +665,7 @@ public class CfClickerService extends AccessibilityService {
         Rect shrinkTickRect = null;
         Rect shrinkHeadingRect = null;
         Rect continueRect = null;
+        boolean continueEnabled = false;
         final List<Rect> allCheckboxes = new ArrayList<>();
         final List<Rect> midWidgetCandidates = new ArrayList<>();
     }
@@ -893,6 +901,7 @@ public class CfClickerService extends AccessibilityService {
                         if (isContinueTxt && isClickableBtn) {
                             if (res.continueRect == null || r.width() > res.continueRect.width()) {
                                 res.continueRect = new Rect(r);
+                                res.continueEnabled = n.isEnabled();
                             }
                         }
                     }
