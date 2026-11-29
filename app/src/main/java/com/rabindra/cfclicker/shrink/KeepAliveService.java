@@ -61,7 +61,9 @@ public class KeepAliveService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager powerManager;
     private NotificationManager notifManager;
+    private static final String WD_VER = "1.2";
     private int disconnectedTicks = 0;
+    private int rootRetryTicks = 0;
     private String lastNotifSummary = "";
 
     private final Runnable checkLoop = new Runnable() {
@@ -79,13 +81,23 @@ public class KeepAliveService extends Service {
                     writeHeartbeat(KeepAliveService.this);
                 }
 
+                if (!rootProtected && !isManuallyStopped(KeepAliveService.this)) {
+                    rootRetryTicks++;
+                    if (rootRetryTicks >= 4) {
+                        rootRetryTicks = 0;
+                        applyRootKeepAliveAsync(getApplicationContext(), !CfClickerService.isConnected());
+                    }
+                } else {
+                    rootRetryTicks = 0;
+                }
+
                 if (screenOn) {
                     refreshOverlayInternal(KeepAliveService.this);
                     if (CfClickerService.isConnected()) {
                         disconnectedTicks = 0;
                     } else {
                         disconnectedTicks++;
-                        if (disconnectedTicks >= 2 && !isManuallyStopped(KeepAliveService.this)) {
+                        if (disconnectedTicks >= 1 && !isManuallyStopped(KeepAliveService.this)) {
                             disconnectedTicks = 0;
                             forceRebindAccessibilityAsync(KeepAliveService.this);
                         }
@@ -219,6 +231,9 @@ public class KeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         refreshOverlayInternal(this);
+        if (!rootProtected && !isManuallyStopped(this)) {
+            applyRootKeepAliveAsync(getApplicationContext(), !CfClickerService.isConnected());
+        }
         return START_STICKY;
     }
 
@@ -337,6 +352,7 @@ public class KeepAliveService extends Service {
 
                 String watchdogScript =
                         "#!/system/bin/sh\n" +
+                        "# WD_VER=" + WD_VER + "\n" +
                         "trap '' HUP\n" +
                         "echo $$ > " + PID_FILE + "\n" +
                         "PKG='" + pkg + "'\n" +
@@ -362,29 +378,40 @@ public class KeepAliveService extends Service {
                         "  case \"$cg\" in *uid_*) continue ;; esac\n" +
                         "  echo $$ > \"$cg\" 2>/dev/null && [ \"$CG_OUT\" = \"none\" ] && CG_OUT=\"$cg\"\n" +
                         "done\n" +
-                        "log_wd \"Started PID=$$ cg=$CG_OUT\"\n" +
+                        "log_wd \"Started v" + WD_VER + " PID=$$ cg=$CG_OUT\"\n" +
                         "strip_comp() {\n" +
                         "  printf '%s' \"$1\" | sed \"s|:$COMP||g; s|$COMP:||g; s|$COMP||g; s|:$SCOMP||g; s|$SCOMP:||g; s|$SCOMP||g\"\n" +
                         "}\n" +
                         "apply_ops() {\n" +
                         "  cmd deviceidle whitelist +\"$PKG\" >/dev/null 2>&1\n" +
                         "  am set-standby-bucket \"$PKG\" active >/dev/null 2>&1\n" +
+                        "  am set-inactive \"$PKG\" false >/dev/null 2>&1\n" +
                         "  cmd appops set \"$PKG\" ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1\n" +
                         "  cmd appops set \"$PKG\" RUN_IN_BACKGROUND allow >/dev/null 2>&1\n" +
                         "  cmd appops set \"$PKG\" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1\n" +
                         "  cmd appops set \"$PKG\" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1\n" +
                         "  cmd appops set \"$PKG\" WAKE_LOCK allow >/dev/null 2>&1\n" +
+                        "  cmd appops set \"$PKG\" START_FOREGROUND allow >/dev/null 2>&1\n" +
+                        "  cmd appops set \"$PKG\" 10008 allow >/dev/null 2>&1\n" +
+                        "  cmd appops set \"$PKG\" 10021 allow >/dev/null 2>&1\n" +
+                        "}\n" +
+                        "start_svc() {\n" +
+                        "  am start-foreground-service --user 0 -n \"$SVC\" >/dev/null 2>&1 || am startservice --user 0 -n \"$SVC\" >/dev/null 2>&1 || am start-foreground-service -n \"$SVC\" >/dev/null 2>&1\n" +
                         "}\n" +
                         "rebind_a11y() {\n" +
                         "  CUR=$(settings get secure enabled_accessibility_services)\n" +
                         "  CLEAN=$(strip_comp \"$CUR\")\n" +
                         "  if [ -n \"$CLEAN\" ] && [ \"$CLEAN\" != \"null\" ]; then\n" +
                         "    settings put secure enabled_accessibility_services \"$CLEAN\"\n" +
-                        "    sleep 0.35\n" +
-                        "    settings put secure enabled_accessibility_services \"${CLEAN}:$COMP\"\n" +
                         "  else\n" +
                         "    settings put secure enabled_accessibility_services ''\n" +
-                        "    sleep 0.35\n" +
+                        "  fi\n" +
+                        "  sleep 0.35\n" +
+                        "  CUR2=$(settings get secure enabled_accessibility_services)\n" +
+                        "  CLEAN2=$(strip_comp \"$CUR2\")\n" +
+                        "  if [ -n \"$CLEAN2\" ] && [ \"$CLEAN2\" != \"null\" ]; then\n" +
+                        "    settings put secure enabled_accessibility_services \"${CLEAN2}:$COMP\"\n" +
+                        "  else\n" +
                         "    settings put secure enabled_accessibility_services \"$COMP\"\n" +
                         "  fi\n" +
                         "  settings put secure accessibility_enabled 1\n" +
@@ -405,7 +432,7 @@ public class KeepAliveService extends Service {
                         "  if [ -z \"$P\" ]; then\n" +
                         "    REVIVES=$((REVIVES + 1))\n" +
                         "    apply_ops\n" +
-                        "    am start-foreground-service -n \"$SVC\" >/dev/null 2>&1 || am startservice -n \"$SVC\" >/dev/null 2>&1\n" +
+                        "    start_svc\n" +
                         "    sleep 0.7\n" +
                         "    rebind_a11y\n" +
                         "    log_wd \"Revived killed proc #$REVIVES\"\n" +
@@ -416,11 +443,11 @@ public class KeepAliveService extends Service {
                         "    HB=$(cat \"$HB_FILE\" 2>/dev/null || echo 0)\n" +
                         "    if [ \"$NOW\" -gt 0 ] 2>/dev/null && [ \"$HB\" -gt 0 ] 2>/dev/null; then\n" +
                         "      DIFF=$((NOW - HB))\n" +
-                        "      if [ \"$DIFF\" -gt 16 ]; then\n" +
-                        "        if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then\n" +
+                        "      if [ \"$DIFF\" -gt 10 ]; then\n" +
+                        "        if dumpsys power 2>/dev/null | grep -qiE 'mWakefulness=Awake|Wakefulness:[[:space:]]*Awake'; then\n" +
                         "          REVIVES=$((REVIVES + 1))\n" +
                         "          apply_ops\n" +
-                        "          am start-foreground-service -n \"$SVC\" >/dev/null 2>&1 || am startservice -n \"$SVC\" >/dev/null 2>&1\n" +
+                        "          start_svc\n" +
                         "          sleep 0.5\n" +
                         "          rebind_a11y\n" +
                         "          echo \"$NOW\" > \"$HB_FILE\" 2>/dev/null\n" +
@@ -436,11 +463,13 @@ public class KeepAliveService extends Service {
                 cmd.append("cmd deviceidle whitelist +").append(pkg).append(" >/dev/null 2>&1\n");
                 cmd.append("dumpsys deviceidle whitelist +").append(pkg).append(" >/dev/null 2>&1\n");
                 cmd.append("am set-standby-bucket ").append(pkg).append(" active >/dev/null 2>&1\n");
+                cmd.append("am set-inactive ").append(pkg).append(" false >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" RUN_IN_BACKGROUND allow >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" WAKE_LOCK allow >/dev/null 2>&1\n");
+                cmd.append("cmd appops set ").append(pkg).append(" START_FOREGROUND allow >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" 10008 allow >/dev/null 2>&1\n");
                 cmd.append("cmd appops set ").append(pkg).append(" 10021 allow >/dev/null 2>&1\n");
                 cmd.append("echo -900 > /proc/").append(myPid).append("/oom_score_adj 2>/dev/null\n");
@@ -459,7 +488,13 @@ public class KeepAliveService extends Service {
                 cmd.append("ALIVE=0\n");
                 cmd.append("if [ -f ").append(PID_FILE).append(" ]; then\n");
                 cmd.append("  WP=$(cat ").append(PID_FILE).append(" 2>/dev/null)\n");
-                cmd.append("  if [ -n \"$WP\" ] && kill -0 \"$WP\" 2>/dev/null; then ALIVE=1; fi\n");
+                cmd.append("  if [ -n \"$WP\" ] && kill -0 \"$WP\" 2>/dev/null; then\n");
+                cmd.append("    if grep -q '# WD_VER=").append(WD_VER).append("' ").append(SCRIPT_FILE).append(" 2>/dev/null; then\n");
+                cmd.append("      ALIVE=1\n");
+                cmd.append("    else\n");
+                cmd.append("      kill \"$WP\" 2>/dev/null; rm -f ").append(PID_FILE).append("\n");
+                cmd.append("    fi\n");
+                cmd.append("  fi\n");
                 cmd.append("fi\n");
                 cmd.append("if [ \"$ALIVE\" = \"0\" ]; then\n");
                 cmd.append("  cat <<'EOF_CFW' > ").append(SCRIPT_FILE).append("\n");
@@ -509,11 +544,15 @@ public class KeepAliveService extends Service {
                         "CLEAN=$(printf '%s' \"$CUR\" | sed 's|:" + comp + "||g; s|" + comp + ":||g; s|" + comp + "||g; s|:" + shortComp + "||g; s|" + shortComp + ":||g; s|" + shortComp + "||g')\n" +
                         "if [ -n \"$CLEAN\" ] && [ \"$CLEAN\" != \"null\" ]; then\n" +
                         "  settings put secure enabled_accessibility_services \"$CLEAN\"\n" +
-                        "  sleep 0.35\n" +
-                        "  settings put secure enabled_accessibility_services \"${CLEAN}:" + comp + "\"\n" +
                         "else\n" +
                         "  settings put secure enabled_accessibility_services ''\n" +
-                        "  sleep 0.35\n" +
+                        "fi\n" +
+                        "sleep 0.35\n" +
+                        "CUR2=$(settings get secure enabled_accessibility_services)\n" +
+                        "CLEAN2=$(printf '%s' \"$CUR2\" | sed 's|:" + comp + "||g; s|" + comp + ":||g; s|" + comp + "||g; s|:" + shortComp + "||g; s|" + shortComp + ":||g; s|" + shortComp + "||g')\n" +
+                        "if [ -n \"$CLEAN2\" ] && [ \"$CLEAN2\" != \"null\" ]; then\n" +
+                        "  settings put secure enabled_accessibility_services \"${CLEAN2}:" + comp + "\"\n" +
+                        "else\n" +
                         "  settings put secure enabled_accessibility_services '" + comp + "'\n" +
                         "fi\n" +
                         "settings put secure accessibility_enabled 1\n";
