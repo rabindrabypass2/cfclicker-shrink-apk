@@ -52,7 +52,7 @@ public class FloatingPillManager {
 
     public void ensureAttached(final Context ctx, final boolean useAppOverlay) {
         if (ctx == null || !CfClickerService.isShowFloatingBar()) return;
-        mainHandler.post(() -> {
+        Runnable task = () -> {
             if (!CfClickerService.isShowFloatingBar()) {
                 removeInternal();
                 return;
@@ -67,7 +67,12 @@ public class FloatingPillManager {
                 removeInternal();
             }
             createInternal(ctx, useAppOverlay);
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
     }
 
     public void updateState() {
