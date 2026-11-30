@@ -418,17 +418,21 @@ public class CfClickerService extends AccessibilityService {
             cancelNonCfWatch();
             if (res.continueRect != null && continueTapAttempts < 3) {
                 if (successSeenAt == 0) successSeenAt = now;
-                if (!res.continueEnabled && (now - successSeenAt < 1800L)) {
+                // Wait up to 6s for CONTINUE to become enabled after Turnstile token is issued.
+                // 1800ms was too short — Turnstile can take 2–4s to validate on slow connections.
+                if (!res.continueEnabled && (now - successSeenAt < 6000L)) {
                     if (!"Verified — unlocking CONTINUE...".equals(stateLabel)) {
                         stateLabel = "Verified — unlocking CONTINUE...";
                         updateFloatingPill();
                     }
                     return;
                 }
+                // Guard: only tap if button is actually enabled now.
+                // If still disabled after 6s, tap anyway (ShrinkMe JS may have unlocked it already).
                 if (lastContinueTapTime == 0 || now - lastContinueTapTime >= 5500L) {
-                    long waitMs = Math.max(220L, 620L - (now - successSeenAt));
-                    if (lastTapTime > 0 && now - lastTapTime < 550L) {
-                        waitMs = Math.max(waitMs, 580L - (now - lastTapTime));
+                    long waitMs = Math.max(300L, 800L - (now - successSeenAt));
+                    if (lastTapTime > 0 && now - lastTapTime < 700L) {
+                        waitMs = Math.max(waitMs, 750L - (now - lastTapTime));
                     }
                     scheduleContinueTap(res.continueRect, waitMs);
                 }
@@ -565,26 +569,55 @@ public class CfClickerService extends AccessibilityService {
         pendingContinueRunnable = () -> {
             pendingContinueRunnable = null;
             if (paused || state != State.PENDING_CONTINUE) return;
+            // Re-scan immediately before tapping: abort if CONTINUE is still disabled.
+            // This prevents submitting an empty Turnstile token ("CAPTCHA was incorrect").
+            ScanResult guard = scanActiveWindows();
+            if (guard != null && guard.continueRect != null && !guard.continueEnabled) {
+                // Button still disabled — Turnstile token not issued yet. Reschedule in 800ms.
+                stateLabel = "Verified — unlocking CONTINUE...";
+                updateFloatingPill();
+                state = State.PENDING_CONTINUE;
+                long elapsed = SystemClock.elapsedRealtime() - (successSeenAt > 0 ? successSeenAt : lastTapTime);
+                if (elapsed < 9000L) {
+                    pendingContinueRunnable = () -> {
+                        pendingContinueRunnable = null;
+                        if (paused || state != State.PENDING_CONTINUE) return;
+                        state = State.TAPPED;
+                        lastContinueTapTime = SystemClock.elapsedRealtime();
+                        setLastAction("Continue tap [att=" + att + "+r] (" + cx + "," + cy + ")");
+                        doFireContinueTap(cx, cy, att + "+r");
+                        stateLabel = "CONTINUE tapped — waiting";
+                        updateFloatingPill();
+                    };
+                    mainHandler.postDelayed(pendingContinueRunnable, 800L);
+                    return;
+                }
+                // After 9s still disabled — tap anyway (JS may have unlocked already).
+            }
             state = State.TAPPED;
             lastContinueTapTime = SystemClock.elapsedRealtime();
             setLastAction("Continue tap [att=" + att + "] (" + cx + "," + cy + ")");
-            if (useRootHardwareTap && hwReady) {
-                new Thread(() -> {
-                    boolean ok = hwTap.tap(cx, cy);
-                    mainHandler.post(() -> {
-                        showRing(cx, cy);
-                        if (!ok) {
-                            dispatchA11yGesture(cx, cy, "continue", tapCount, false);
-                        }
-                    });
-                }, "ContTap").start();
-            } else {
-                dispatchA11yGesture(cx, cy, "continue", tapCount, true);
-            }
+            doFireContinueTap(cx, cy, String.valueOf(att));
             stateLabel = "CONTINUE tapped — waiting";
             updateFloatingPill();
         };
         mainHandler.postDelayed(pendingContinueRunnable, delayMs);
+    }
+
+    private void doFireContinueTap(int cx, int cy, String attLabel) {
+        if (useRootHardwareTap && hwReady) {
+            new Thread(() -> {
+                boolean ok = hwTap.tap(cx, cy);
+                mainHandler.post(() -> {
+                    showRing(cx, cy);
+                    if (!ok) {
+                        dispatchA11yGesture(cx, cy, "continue", tapCount, false);
+                    }
+                });
+            }, "ContTap").start();
+        } else {
+            dispatchA11yGesture(cx, cy, "continue", tapCount, true);
+        }
     }
 
     private void scheduleNonCfRearmCheck() {
