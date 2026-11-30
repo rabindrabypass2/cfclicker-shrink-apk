@@ -61,7 +61,7 @@ public class KeepAliveService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager powerManager;
     private NotificationManager notifManager;
-    private static final String WD_VER = "1.2";
+    private static final String WD_VER = "1.3";
     private int disconnectedTicks = 0;
     private int rootRetryTicks = 0;
     private String lastNotifSummary = "";
